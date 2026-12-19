@@ -1,0 +1,152 @@
+KONTEKS
+Gua pemula JavaScript, lagi bikin aplikasi dompet (pencatat keuangan pribadi, PWA untuk HP, nanti dijual jadi multi-user). Konsep lengkap ada di file konsep-aplikasi-dompet.md (upload lagi di chat baru). Kalau isi konsep beda dengan file progres ini, yang berlaku file progres ini (lihat bagian PERUBAHAN DARI KONSEP di bawah).
+
+CARA BANTU
+- Bahasa Indonesia santai, jelaskan sederhana. Gua pemula, jangan mengawang-ngawang.
+- Kalau ngasih instruksi kode: urut dari atas ke bawah sesuai isi file. Pertama apa yang di-import, lalu variabel/state, lalu fungsi-fungsinya, lalu JSX. Tiap langkah bilang persis apa yang harus diketik dan kenapa. Untuk edit file yang sudah ada: "cari baris ini, ganti jadi ini".
+- SQL yang mengubah atau menambah struktur tabel: langsung kasih query lengkap + penjelasan singkat.
+- SQL yang cuma membaca/menampilkan data: kasih kisi-kisi dulu supaya gua belajar nulis sendiri.
+- Kalau gua bilang bingung atau minta kode, kasih kode lengkap + komentar penjelasan.
+- Kalau ada error, gua kirim kode/pesan errornya. Kalau mau ngecek hasil, kasih langkah tes yang jelas (apa yang harus terlihat).
+- Kasih tahu juga kalau ada jebakan yang bakal muncul di langkah berikutnya.
+- Kalau gua kirim zip project: tolong dibaca dan dites, jangan menebak dari error saja.
+
+SETUP
+- Windows, VS Code, Node.js terbaru
+- Project: C:\Users\rizki\Documents\VS\Java_Script\dompet
+- Next.js 16 (App Router) + Tailwind, JavaScript (.js)
+- Jalankan: npm run dev, buka localhost:3000. Kalau next.config.ts berubah, server dev harus dimatikan (Ctrl+C) lalu dijalankan lagi.
+- Env di .env.local: NEXT_PUBLIC_SUPABASE_URL dan NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY (jangan pernah pakai secret/service_role key di kode)
+- Library: @supabase/supabase-js dan @supabase/ssr
+- Kalau ngirim zip: jangan sertakan node_modules, .next, dan .env.local (biar kecil dan aman).
+
+DATABASE (Supabase) - SUDAH JADI
+Tabel profil
+- Trigger buat_profil_baru: otomatis bikin baris profil saat user daftar (nama dari raw_user_meta_data).
+- Confirm email dimatikan selama develop (nyalakan lagi sebelum dijual).
+
+Tabel dompet
+- Kolom: id, user_id (DEFAULT auth.uid()), nama, kepemilikan ("pribadi"/"orang"), rahasia, saldo_awal, dihapus_pada (NULL = aktif, soft delete), dibuat_pada.
+- Unique index uniq_nama_dompet_aktif (user_id, lower(trim(nama))) WHERE dihapus_pada IS NULL. Artinya nama dompet tidak boleh kembar dalam satu user (huruf besar/kecil dan spasi pinggir diabaikan), tapi nama dompet yang sudah dihapus boleh dipakai lagi. Error-nya berkode 23505.
+- RLS aktif, policy select/insert/update. Sengaja tanpa policy DELETE (hapus = soft delete lewat dihapus_pada).
+
+Tabel kategori (BARU)
+- Kolom: id, user_id (DEFAULT auth.uid()), nama, dihapus_pada (soft delete), dibuat_pada.
+- Kategori dibuat sendiri oleh tiap user. AWALNYA KOSONG (tidak ada kategori bawaan, tidak ada trigger pengisi).
+- Unique index uniq_nama_kategori_aktif (user_id, lower(trim(nama))) WHERE dihapus_pada IS NULL. Constraint kategori_id_user_unik UNIQUE (id, user_id) (dipakai foreign key gabungan dari transaksi).
+- RLS aktif, policy select/insert/update untuk authenticated (user_id = auth.uid()). Tanpa DELETE.
+
+Tabel transaksi
+- Kolom: id (dibuat di HP), user_id (DEFAULT auth.uid()), tanggal, jenis, jumlah (bigint), dari_dompet, ke_dompet, keterangan, dibuat_pada, biaya (bigint, default 0), kategori_id (BARU, menggantikan kolom teks kategori yang sudah dihapus).
+- Foreign key transaksi_kategori_fkey (kategori_id, user_id) -> kategori (id, user_id): database menolak kategori milik user lain.
+- Constraint: transaksi_jenis_check, transaksi_jumlah_check (>0), transaksi_biaya_check (>=0), cek_biaya (biaya hanya boleh di transfer), cek_pemasukan (ke_dompet wajib, dari_dompet dan kategori_id harus kosong), cek_transfer (dari dan ke wajib dan tidak boleh sama, kategori_id kosong), cek_pengeluaran (dari_dompet wajib, ke_dompet kosong, kategori_id WAJIB; status NOT VALID = berlaku untuk data baru saja).
+- Index: idx_trx_user_tgl, idx_trx_dari, idx_trx_ke, idx_trx_kategori.
+- RLS aktif, 4 policy: transaksi_select_sendiri, transaksi_insert_sendiri, transaksi_update_sendiri, transaksi_delete_sendiri (insert mengecek dari_dompet/ke_dompet milik user yang sama).
+- Aturan biaya transfer: saldo dompet asal berkurang jumlah + biaya, dompet tujuan cuma nambah jumlah. Bunga bank dicatat sebagai pemasukan.
+
+View saldo_dompet (BARU)
+- Menghitung saldo tiap dompet di database: saldo_awal + pemasukan + transfer masuk - pengeluaran - (transfer keluar + biaya).
+- Kolom: id, nama, kepemilikan, rahasia, saldo_awal, dihapus_pada, dibuat_pada, saldo.
+- WITH (security_invoker = true) WAJIB supaya RLS tetap berlaku (tanpa itu user bisa melihat dompet user lain). REVOKE dari anon, GRANT SELECT ke authenticated.
+- Sudah diuji di Postgres tiruan: hasil sama dengan hitungan manual, user lain tidak bisa melihat data, anon ditolak.
+
+Belum dibuat
+- Tabel saldo_bulanan (checkpoint bulanan, langkah terakhir).
+
+KODE SUDAH JADI
+- lib/supabase.js: buatClient() -> createBrowserClient (named import dari @supabase/ssr)
+- lib/dompet.js: ambilDompet() membaca view saldo_dompet (kolom id, nama, saldo, kepemilikan), hanya dompet aktif dan tidak rahasia, urut dibuat_pada naik. Dipakai halaman utama dan dropdown form transaksi.
+- lib/kategori.js: ambilKategori() (kategori aktif milik user, urut dibuat_pada) dan tambahKategori(nama) (insert + select + single, mengembalikan {data, error}).
+- app/layout.js: NavBawah dipasang di layout; lang="id"; pembungkus: w-full max-w-md mx-auto min-h-dvh pb-20 (tanpa bg-white).
+- app/login/page.js: form login/daftar satu halaman (signUp kirim nama lewat options.data, signInWithPassword). Sudah dites.
+- app/page.js: cek login (getUser) lalu ambilDompet() dalam satu useEffect; state dompet, tampilForm, memuat ("Memuat..." selama data pertama belum datang); total saldo = jumlah item.saldo dompet pribadi saja (dompet "orang" tidak ikut, rahasia disaring di ambilDompet); KartuDompet pakai saldo={item.saldo}; tombol "+" membuka FormDompet (onSelesai = tutup + ambil ulang, onBatal = cuma tutup); tombol keluar.
+- components/FormDompet.js: tambah dompet (nama di-trim, kepemilikan, rahasia, saldo awal). Error kode 23505 -> "Nama dompet sudah dipakai", error lain -> pesan umum.
+- components/KartuDompet.js: kartu (nama, saldo), format Rp, ukuran font menyesuaikan panjang angka.
+- components/NavBawah.js: tab Dompet | Transaksi | History, disembunyikan di /login.
+- components/FormTransaksi.js: satu form untuk 3 jenis (pengeluaran/pemasukan/transfer). State pakai nama snake_case sesuai kolom (dari_dompet, ke_dompet, kategori_id). id dibuat di HP sekali per transaksi (crypto.randomUUID) supaya klik dobel tidak jadi dua transaksi; tanggal default pakai jam lokal (tanggalHariIni). Validasi di form, lalu SATU objek data + SATU insert ke transaksi. Dropdown dompet (ke dompet tidak menampilkan dompet asal saat transfer; dompet "orang" diberi label "(punya orang)"). Dropdown kategori dari database dengan pilihan "+ Kategori baru" (buat kategori langsung di form, Enter di kolom nama hanya menambah kategori). Kolom biaya admin hanya muncul di transfer.
+- app/transaksi/page.js: memasang FormTransaksi.
+- app/history/page.js: masih kerangka kosong.
+- next.config.ts: opsi cacheComponents dan partialPrefetching SUDAH DIHAPUS (bikin next build gagal karena new Date() di komponen client). Jangan dinyalakan lagi.
+
+STATUS TES
+- Sudah beres dan dikonfirmasi: tes RLS dua user, aturan nama dompet unik (muncul error saat bikin "cash" kembar), constraint transaksi (jumlah 0, transfer ke dompet sama, pemasukan berkategori, biaya negatif, biaya di pengeluaran semuanya ditolak database), halaman utama langsung memuat dompet, migrasi kategori ke kategori_id sudah dijalankan (definisi tabel transaksi sudah dicek cocok).
+- Belum dikonfirmasi: Tes 1 constraint (pengeluaran tanpa dari_dompet harus ditolak); tes form kategori di aplikasi sungguhan (buat kategori lewat "+ Kategori baru", simpan pengeluaran, cek kategori_id terisi); tes saldo bergerak sesudah transaksi.
+- Posisi terakhir: page.js tadinya masih membaca item.saldo_awal padahal ambilDompet sudah membaca view (kolom saldo), makanya crash "Cannot read properties of undefined (reading 'toLocaleString')". Perbaikannya: dua tempat di page.js jadi item.saldo, dan console.log sisa tes di lib/dompet.js dihapus. File page.js dan dompet.js hasil perbaikan sudah dikirim, tinggal dipasang dan dites.
+
+YANG SUDAH GUA PELAJARI (jangan dijelasin ulang dari nol)
+- Named export butuh kurung kurawal: import { useState } dan { createBrowserClient } dan { ambilDompet }; default export tanpa kurung.
+- Hook (useState, useRouter, useEffect) hanya di badan komponen, bukan di dalam fungsi lain
+- useEffect + [] jalan sekali; [router] kalau butuh dependensi; supabase dibuat di luar komponen supaya tidak jadi dependensi. Di npm run dev useEffect jalan dua kali (Strict Mode), itu normal.
+- Pola const { error } = await supabase... lalu if (error); pola && dan ternary di JSX (ternary butuh pembungkus <> </> kalau isinya lebih dari satu elemen); state + set... memicu render ulang
+- Nilai kepemilikan di database persis "pribadi" atau "orang"; angka pakai Number(...), bukan BigInt
+- Query Supabase: from -> select -> filter (is untuk cek NULL, eq untuk sama dengan) -> order
+- Satu transaksi = satu baris = satu insert: siapkan satu objek data lalu tambah kolom per jenis dengan if
+- Nama kunci objek insert harus sama persis dengan nama kolom database (dari_dompet, bukan dariDompet)
+- useState(() => fungsi) = fungsi dijalankan sekali saat komponen dibuat
+- .insert(...).select(...).single() mengembalikan baris yang baru dibuat
+- Update state daftar: setDaftar((lama) => [...lama, baru])
+- Tombol di dalam <form> harus type="button" kalau bukan untuk submit
+- error.code "23505" = melanggar aturan unik
+- View database = tabel bayangan yang dihitung saat dibaca; security_invoker supaya RLS tetap berlaku
+- Dua file yang saling bergantung (nama kolom di lib/dompet.js dan di page.js) harus diubah bersamaan
+- Cara debug: tab Network di F12 untuk melihat request ke mana dan kolom apa yang diminta; tab Console untuk console.log
+
+JEBAKAN YANG SUDAH KETEMU (biar tidak keulang)
+- Table Editor di dashboard Supabase memakai peran admin yang melewati RLS. Jangan dipakai untuk menguji RLS; uji dari aplikasi.
+- Di SQL Editor auth.uid() kosong, jadi saat tes INSERT manual isi user_id sendiri.
+- DROP COLUMN diam-diam ikut menghapus constraint yang menyangkut kolom itu. Cek definisi tabel dulu sebelum membuang kolom.
+- Kalau muncul error "Could not find ... in the schema cache": jalankan NOTIFY pgrst, 'reload schema'; di SQL Editor.
+- crypto.randomUUID() hanya jalan di localhost atau HTTPS (tes dari HP lewat alamat IP lokal akan error).
+- Tanggal default pakai jam lokal perangkat, bukan toISOString() (UTC, bisa mundur sehari antara jam 00-07 WIB).
+- Setelah memakai kolom baru di database, pastikan kode dan database diubah dalam satu sesi (kode lama gagal menyimpan setelah kolom lama dibuang).
+- Transfer ke dompet "punya orang" mengurangi total saldo sebesar jumlah + biaya (dompet "orang" tidak ikut total). Itu benar, bukan bug.
+- Saldo bisa jadi negatif; belum ada aturan pembatasnya.
+
+KEPUTUSAN DESAIN
+- Kategori dibuat sendiri oleh user (bukan daftar tetap), mulai dari kosong. Kategori wajib untuk pengeluaran. Kategori dihapus lewat soft delete (transaksi lama tetap tahu namanya).
+- Nama dompet dan nama kategori tidak boleh kembar dalam satu user, huruf besar/kecil dianggap sama. Nama yang sudah dihapus boleh dipakai lagi.
+- Dompet terhapus bisa dipulihkan (menu pemulihan dibangun belakangan, sebelum dijual). Pemulihan yang namanya bentrok dengan dompet aktif otomatis ditolak database.
+- Saldo dihitung di database lewat view saldo_dompet, bukan di JavaScript.
+- Dompet rahasia saat ini cuma disembunyikan lewat filter di kode. Pemblokiran sungguhan di level database menunggu langkah PIN.
+
+PERUBAHAN DARI KONSEP (file konsep-aplikasi-dompet.md belum diperbarui)
+- Bagian 3 (Form Transaksi): kategori bukan lagi daftar tetap, tapi dari tabel kategori buatan user (lihat DATABASE).
+- Bagian 6 (Struktur Database): tabel kategori ditambah; transaksi pakai kategori_id (bukan teks kategori); kolom biaya ditambah; view saldo_dompet ditambah; unique index nama dompet ditambah.
+- Bagian 10 (Belum Diputuskan): "Kategori: tetap atau bisa ditambah" sudah diputuskan = dibuat sendiri oleh user.
+
+LANGKAH BERIKUTNYA
+1. Pasang page.js dan dompet.js hasil perbaikan, lalu konfirmasi saldo bergerak: pengeluaran (saldo turun), pemasukan (naik), transfer dengan biaya (asal turun jumlah + biaya, tujuan naik jumlah, total cuma turun sebesar biaya), transfer ke dompet "orang" (total turun jumlah + biaya), pemasukan ke dompet "orang" (total tidak berubah).
+2. Tes form kategori di aplikasi sungguhan (buat kategori, nama kembar, akun baru kosong) dan tes Tes 1 constraint.
+3. Tes keamanan dari aplikasi: login akun 2 lalu coba simpan transaksi memakai id dompet atau id kategori milik akun 1 (harus ditolak).
+4. Hapus dompet: soft delete lewat update dihapus_pada, konfirmasi ketik "hapus dompet", tombol hanya aktif kalau saldo 0 (saldo sekarang sudah akurat dari view).
+5. Halaman Kelola Kategori (ganti nama, hapus-lunak). Letak halaman belum diputuskan: tombol "Kelola kategori" di tab Transaksi atau halaman sendiri dari tab Dompet.
+6. Tab History + pagination, kartu dompet bisa diketuk ke dashboard.
+7. Dashboard versi pertama (pengeluaran per kategori lewat kategori_id, transfer tidak dihitung sebagai pemasukan/pengeluaran). Perlu diputuskan: biaya admin transfer dihitung sebagai pengeluaran di dashboard atau tidak.
+8. Penjaga halaman satu pintu (proxy.js) untuk semua halaman, terjemahin pesan error Supabase ke Indonesia (FormTransaksi masih menampilkan error.message mentah), nyalakan lagi Confirm email sebelum dijual.
+9. Kalau terasa lambat: dropdown di form transaksi pakai fungsi ringan khusus nama dompet (sekarang ikut menghitung saldo lewat view).
+10. Terakhir: PIN dompet rahasia (blok di level database; ingat view saldo_dompet punya kolom rahasia), checkpoint bulanan (saldo_bulanan), PWA, deploy ke Vercel.
+
+Lanjut dari langkah 1.
+
+
+=====================================================================
+UPDATE 2026-12-09 (sesi penyelesaian aplikasi sesuai konsep)
+=====================================================================
+SQL baru (jalankan berurutan, lihat database/CARA-MENJALANKAN.txt): 02 PIN+rahasia, 03 checkpoint, 04 dashboard.
+Kode baru:
+- lib/: format, pesan (error berbahasa Indonesia), profil, rahasia, transaksi, dashboard, backup; dompet & kategori diperluas
+- app/: dashboard, history (pagination + filter + hapus), kategori, terhapus, pengaturan, backup, rahasia
+- components/: Dashboard, HapusDompet, RegistrasiSW; KartuDompet, FormDompet, FormTransaksi diperbarui
+- proxy.js (penjaga login), app/manifest.js + public/sw.js + public/icons (PWA)
+Tidak ada fitur lama yang dihapus.
+
+KEPUTUSAN YANG PERLU DIKONFIRMASI (default sudah dipilih, mudah diubah)
+1. Biaya admin transfer dihitung sebagai pengeluaran di dashboard (lib/dashboard.js: HITUNG_BIAYA_ADMIN).
+2. Dashboard keseluruhan tetap menghitung transaksi dompet yang sudah dihapus (riwayat tidak hilang).
+3. "5 transaksi terbesar" = 5 pengeluaran terbesar.
+4. Edit transaksi belum ada; hapus transaksi sudah (konsep menandainya belum diputuskan).
+5. Transfer dari dompet biasa ke dompet rahasia tersembunyi dari History saat PIN tertutup, tapi tetap
+   mengurangi saldo dompet asal.
+6. Dompet rahasia muncul di dropdown form Transaksi hanya selama PIN terbuka (5 menit sejak aktivitas terakhir).
+7. Pulihkan dompet terhapus: kalau namanya bentrok dengan dompet aktif, ditolak dengan pesan.
+BELUM DIKERJAKAN (tahap lanjut di konsep): offline queue, budget per kategori, Docker/deploy Vercel, ganti URL redirect auth.

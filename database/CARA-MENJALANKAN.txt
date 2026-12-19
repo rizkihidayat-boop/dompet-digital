@@ -1,0 +1,16 @@
+URUTAN MENJALANKAN SQL BARU (Supabase > SQL Editor)
+===================================================
+0. Sebelum mulai: Table Editor > ekspor CSV tabel profil, dompet, kategori, transaksi (cadangan).
+1. Paste isi 02-pin-dan-dompet-rahasia.sql  > Run
+2. Paste isi 03-checkpoint-saldo-bulanan.sql > Run
+3. Paste isi 04-dashboard.sql                > Run
+Jalankan SEKALI dan harus berurutan. Kalau ada error, kirim pesan errornya, jangan lanjut ke file berikutnya.
+
+Catatan penting
+- 02 membuang SEMUA policy lama di tabel dompet dan transaksi lalu membuatnya ulang (policy RLS bersifat "atau",
+  jadi satu policy lama yang longgar bisa membobol aturan dompet rahasia).
+- 02 mengunci tabel profil: aplikasi hanya boleh membaca user_id & nama dan mengubah nama.
+- View saldo_dompet tidak lagi security_invoker (alasannya ada di komentar 02). Supabase Security Advisor
+  mungkin menampilkan peringatan "security definer view" untuk saldo_dompet; itu disengaja, view-nya memfilter
+  sendiri berdasarkan auth.uid() dan status PIN.
+- Setelah selesai: buka aplikasi > Pengaturan > "Cek keandalan saldo" harus menampilkan semua dompet cocok.

@@ -1,0 +1,349 @@
+PANDUAN BELAJAR: ISI APLIKASI DOMPET
+====================================
+Isi file ini: setiap fitur di aplikasi lu, file mana yang mengurusnya, konsep/teknik apa yang dipakai, dan UNTUK APA. Dibuat dari kode lu per awal Desember 2026. Kalau kode berubah, sebagian detail bisa usang, tapi konsepnya tetap sama.
+
+Cara pakai: baca bagian 1 (peta), lalu pilih satu fitur di bagian 2 dan buka filenya di VS Code sambil membaca. Istilah yang belum ngerti, cari di bagian 3 (kamus). Bagian 6 berisi latihan aman untuk dicoba.
+
+
+0. SOAL "REBOUNCE"
+------------------
+Gua tebak maksud lu salah satu dari dua ini:
+
+a. RE-RENDER (render ulang). Ini DIPAKAI di seluruh aplikasi lu. Arti singkatnya: setiap kali state berubah (lewat setSesuatu), React menjalankan lagi fungsi komponennya dari atas sampai bawah untuk menggambar ulang layar. Penjelasan lengkap ada di bagian 3A.
+
+b. DEBOUNCE. Ini BELUM dipakai. Artinya: "tunggu user berhenti mengetik dulu beberapa saat, baru kerjakan". Biasanya untuk kolom pencarian supaya tidak mengirim request ke server di setiap huruf. Kemungkinan baru dipakai nanti kalau ada pencarian di tab History.
+
+
+1. PETA APLIKASI
+----------------
+Siapa mengerjakan apa:
+
+  HP / browser lu            Next.js (project lu)             Supabase
+  --------------            --------------------             --------
+  melihat tampilan   <---   komponen React (app/,             Auth  = login, token
+  mengetik, mengetuk        components/) + fungsi bantu       Postgres = database
+                            (lib/)                           RLS  = penjaga data per user
+                                  |                               ^
+                                  +--- kirim request ------------+
+                                       lewat library supabase-js
+
+Struktur folder:
+
+  app/
+    layout.js          bingkai semua halaman (nav bawah, font, lebar)
+    globals.css        warna dasar, mode gelap, Tailwind
+    page.js            halaman Dompet (alamat "/")
+    login/page.js      halaman Login/Daftar (alamat "/login")
+    transaksi/page.js  halaman Transaksi (alamat "/transaksi")
+    history/page.js    halaman History (alamat "/history"), masih kosong
+  components/          potongan tampilan yang dipakai ulang
+    KartuDompet.js     satu kartu dompet
+    FormDompet.js      form tambah dompet
+    FormTransaksi.js   form catat transaksi
+    NavBawah.js        tab Dompet | Transaksi | History
+  lib/                 fungsi bantu (bukan tampilan)
+    supabase.js        membuat "client" untuk bicara ke Supabase
+    dompet.js          ambilDompet(): daftar dompet + saldo
+    kategori.js        ambilKategori() dan tambahKategori()
+  next.config.ts       setelan Next.js
+  .env.local           alamat dan kunci Supabase (jangan pernah di-upload)
+
+Aturan Next.js yang perlu diingat: NAMA FOLDER di dalam app/ = ALAMAT URL. Folder app/transaksi/ berisi page.js, jadi halaman itu terbuka di localhost:3000/transaksi.
+
+
+2. FITUR DEMI FITUR
+-------------------
+
+2.1 LOGIN / DAFTAR  (app/login/page.js)
+Yang dipakai dan untuk apa:
+- "use client" di baris pertama: halaman ini jalan di browser (perlu karena memakai state dan klik).
+- useState untuk 6 catatan: email, password, nama, mode ("login" atau "daftar"), pesanError, loading.
+- Controlled input: tiap <input> punya value={...} dan onChange={(e) => set...(e.target.value)}. Artinya apa yang tampil di kolom = isi state. Kalau tidak begini, React tidak tahu isi kolom.
+- Satu halaman dua fungsi: state "mode" menentukan judul, tombol, dan apakah kolom Nama muncul. Kolom Nama muncul dengan pola {mode === "daftar" && ( ... )}.
+- gantiMode(): membalik mode dengan ternary (mode == "login" ? "daftar" : "login").
+- handleSubmit(e): e.preventDefault() mencegah browser me-reload halaman saat form dikirim. Lalu:
+    mode login   -> supabase.auth.signInWithPassword({ email, password })
+    mode daftar  -> supabase.auth.signUp({ email, password, options: { data: { nama } } })
+  "options.data" menyimpan nama di data akun Supabase. Di database ada trigger bernama buat_profil_baru yang otomatis membuat baris di tabel profil memakai nama itu.
+- Pola penanganan error: const { error } = await ...; if (error) { tampilkan pesan, matikan loading, return }.
+- loading: tombol dinonaktifkan (disabled) selama menunggu, supaya tidak dobel kirim.
+- Kalau sukses: router.push("/") pindah ke halaman Dompet.
+- required dan type="email" adalah validasi bawaan HTML (browser menolak kolom kosong atau email tidak valid sebelum fungsi kita jalan).
+
+2.2 PENJAGA HALAMAN  (di app/page.js dan components/NavBawah.js)
+Tujuan: orang yang belum login tidak melihat isi aplikasi.
+- Di app/page.js, dalam useEffect: supabase.auth.getUser() menanyakan ke Supabase "siapa yang login?". Kalau tidak ada (user kosong) -> router.push("/login") lalu return.
+- NavBawah memakai usePathname() (alamat halaman sekarang) dan "if (pathname === '/login') return null" supaya nav tidak tampil di halaman login.
+- Catatan jujur: penjagaan ini baru ada di halaman Dompet. Halaman Transaksi dan History belum dijaga. Rencananya satu penjaga untuk semua halaman (proxy.js) di langkah nanti. Tetap aman karena data dilindungi RLS di database (lihat 3E), tapi tampilannya belum dijaga.
+
+2.3 HALAMAN DOMPET  (app/page.js)
+Isi: judul, total saldo, daftar kartu, kartu "+", form tambah dompet (kalau dibuka), tombol keluar.
+Urutan isi file (dari atas): import -> supabase dibuat di luar komponen -> komponen Home -> state -> useEffect -> fungsi -> total -> tampilan.
+- State: tampilForm (form tambah terbuka atau tidak), dompet (daftar dompet, awalnya []), memuat (true selama data pertama belum datang).
+- Kenapa dompet awalnya [] dan bukan kosong? Supaya dompet.map(...) tidak error saat data belum datang.
+- useEffect([router]): jalan sekali saat halaman dibuka. Isinya: cek login -> ambilDompet() -> simpan hasil ke state -> memuat jadi false.
+- Tampilan "Memuat...": ternary {memuat ? (...) : (...)}. Pembungkus <> </> (fragment) dipakai karena cabang kedua berisi lebih dari satu elemen (total + daftar kartu).
+- Total saldo: BUKAN state, cuma dihitung ulang tiap render:
+    dompet.filter(pribadi).reduce(jumlahkan saldo)
+  filter menyaring dompet "pribadi" saja (dompet "orang" tidak ikut total). reduce menjumlahkan sambil jalan, mulai dari 0.
+- toLocaleString("id-ID"): memformat angka jadi 455.000 (titik ribuan gaya Indonesia).
+- dompet.map(...) membuat satu <KartuDompet> per dompet. Atribut key={item.id} wajib, supaya React bisa membedakan tiap kartu (kalau tidak, muncul peringatan di console).
+- setelahTambah(): dipanggil FormDompet setelah berhasil simpan. Menutup form lalu mengambil ulang daftar dompet supaya kartu baru muncul.
+- Props "callback": onSelesai={setelahTambah} dan onBatal={() => setTampilForm(false)} adalah fungsi milik halaman ini yang dipinjamkan ke FormDompet, supaya anak bisa "memberi tahu" induknya.
+- logOut(): supabase.auth.signOut() lalu pindah ke /login.
+
+2.4 KARTU DOMPET  (components/KartuDompet.js)
+- Komponen paling sederhana: terima props { nama, saldo } dan menggambar satu kartu. Tidak punya state.
+- Props = data yang dikirim dari induk (page.js) ke anak. Anak tidak boleh mengubahnya.
+- toLocaleString untuk format Rp.
+- Ukuran font menyesuaikan panjang angka: let ukuran = "text-2xl"; kalau teks lebih dari 10 karakter jadi "text-xl". Lalu dimasukkan ke className lewat template literal (tanda ` ` dan ${ukuran}).
+- Kalau saldo bernilai undefined, komponen ini crash (inilah error "reading toLocaleString" yang pernah muncul): nama field yang dikirim dari page.js harus cocok dengan yang diminta lib/dompet.js.
+
+2.5 TAMBAH DOMPET  (components/FormDompet.js)
+- State untuk tiap isian: nama, kepemilikan ("pribadi" atau "orang"), rahasia (true/false), saldoAwal, pesanError, loading.
+- Checkbox beda dengan input teks: pakai checked={rahasia} dan e.target.checked (bukan value).
+- Nilai dari <input type="number"> tetap berupa TEKS, jadi saat simpan diubah dengan Number(saldoAwal).
+- nama.trim() membuang spasi di awal/akhir nama.
+- Insert: supabase.from("dompet").insert({ nama, kepemilikan, rahasia, saldo_awal }). Perhatikan: user_id TIDAK dikirim. Database mengisinya sendiri (DEFAULT auth.uid(), lihat 3E).
+- Nama kunci di insert harus SAMA PERSIS dengan nama kolom database (saldo_awal, bukan saldoAwal).
+- Error nama kembar: database punya aturan unik nama dompet per user. Kalau dilanggar, error.code bernilai "23505". Kodenya mengubah itu jadi pesan "Nama dompet sudah dipakai".
+- Tombol Simpan type="submit", tombol Batal type="button" (supaya Batal tidak ikut mengirim form).
+- onSelesai() dan onBatal: callback ke page.js (lihat 2.3).
+
+2.6 NAVIGASI BAWAH  (components/NavBawah.js dan app/layout.js)
+- <Link href="/transaksi"> dari next/link: pindah halaman tanpa memuat ulang seluruh halaman (lebih cepat).
+- usePathname(): alamat halaman sekarang. Dipakai untuk memberi gaya tebal biru pada tab yang aktif (ternary di className) dan menyembunyikan nav di /login.
+- Posisi: className "fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md" artinya menempel di dasar layar, di tengah, lebar penuh sampai batas max-w-md. Trik left-1/2 + -translate-x-1/2 = memusatkan elemen fixed.
+- NavBawah dipasang SEKALI di layout.js, jadi muncul di semua halaman tanpa ditulis ulang.
+
+2.7 TRANSAKSI  (components/FormTransaksi.js, dipasang di app/transaksi/page.js)
+Ini file terbesar. Bacanya dari atas ke bawah:
+
+Bagian atas file:
+- JENIS = ["pengeluaran", "pemasukan", "transfer"]: daftar untuk membuat tiga tombol pilihan.
+- BARU = "__baru": nilai "pura-pura" untuk pilihan "+ Kategori baru" di dropdown (lihat 2.8).
+- kelasInput: string className yang dipakai berulang supaya tidak menulis ulang.
+- tanggalHariIni(): membuat teks "YYYY-MM-DD" dari jam lokal perangkat. Kenapa tidak toISOString()? Karena itu memakai jam UTC, dan di Indonesia antara jam 00.00 sampai 07.00 tanggalnya bisa mundur sehari. padStart(2, "0") membuat "5" jadi "05".
+- labelDompet(d): kalau dompet milik orang lain, ditulis "Nama (punya orang)" di dropdown.
+
+State (catatan yang diingat form):
+- mode (jenis transaksi), jumlah, tanggal, dari_dompet, ke_dompet, kategori_id, keterangan, biaya.
+- dompet dan daftarKategori: isi dropdown, diambil dari database.
+- namaKategoriBaru, pesanKategori, loadingKategori: untuk membuat kategori langsung di form.
+- pesanError, pesanSukses, loading: umpan balik ke user.
+- id: nomor unik transaksi, dibuat SEKALI saat form dibuka: useState(() => crypto.randomUUID()). Bentuk "() =>" artinya fungsi dijalankan sekali saja saat komponen dibuat. Tujuannya anti dobel: klik Simpan dua kali memakai id yang sama, jadi database menolak yang kedua. Setelah berhasil, id diganti baru untuk transaksi berikutnya.
+- tanggal: useState(tanggalHariIni) (tanpa kurung) artinya tanggal awal = hasil fungsi itu.
+
+useEffect: saat form dibuka, ambilDompet().then(setDompet) dan ambilKategori().then(setDaftarKategori). Menulis ".then(setDompet)" itu singkatan dari ".then((hasil) => setDompet(hasil))".
+
+Fungsi-fungsi:
+- gantiMode(jenisBaru): ganti jenis, kosongkan pesan.
+- pilihDari(nilai): saat dompet asal dipilih; kalau sama dengan dompet tujuan, tujuan dikosongkan (transfer ke dompet yang sama dilarang).
+- gagal(pesan): satu fungsi untuk "tampilkan pesan error + matikan loading". Dipakai dengan pola "return gagal('...')" supaya fungsi langsung berhenti.
+- handleSubmit(e), lima tahap:
+    1. Validasi di form (jumlah bilangan bulat > 0 pakai Number.isInteger, tanggal terisi, dompet/kategori dipilih sesuai jenis, dompet asal tidak sama dengan tujuan, biaya >= 0). Tujuannya supaya user dapat pesan yang jelas, bukan error database mentah.
+    2. Bikin SATU objek data berisi kolom yang selalu ada (id, jenis, jumlah, tanggal, keterangan).
+    3. Tambah kolom khusus tiap jenis dengan if: pengeluaran = dari_dompet + kategori_id; pemasukan = ke_dompet; transfer = dari_dompet + ke_dompet + biaya. Dengan begini isian sisa dari jenis lain tidak ikut terkirim (database akan menolaknya).
+    4. SATU insert ke tabel transaksi dan SATU pengecekan error.
+    5. Kalau sukses: kosongkan form, buat id baru, tampilkan "Transaksi tersimpan".
+- keterangan.trim() || null: kalau keterangan kosong, kirim null (bukan teks kosong). Operator || artinya "pakai nilai kiri kalau ada isinya, kalau tidak pakai nilai kanan".
+- biaya || 0: kolom biaya kosong dianggap 0.
+
+Nilai turunan (bukan state):
+- opsiKe = daftar dompet untuk dropdown "Ke dompet". Kalau jenis transfer, dompet asal dibuang dari daftar (.filter). Dihitung ulang tiap render.
+
+Tampilan (JSX):
+- Tiga tombol jenis: JENIS.map(...). Tombol aktif diberi warna biru lewat ternary di className. type="button" supaya tidak ikut mengirim form.
+- Isian yang berubah menurut jenis: {mode === "transfer" && (...)} dst.
+- <select value={...} onChange={...}> dengan <option value={d.id}>{labelDompet(d)}</option>: yang tersimpan ID dompet, yang tampil NAMA.
+- Kolom Biaya admin hanya muncul untuk transfer.
+- suppressHydrationWarning di input tanggal: tanggal dihitung di server saat membuat halaman dan lagi di browser. Kalau beda zona waktu bisa beda hasil; atribut ini memberi tahu React bahwa beda itu disengaja.
+- Tombol Simpan: disabled={loading} dan teksnya berganti jadi "Menyimpan...".
+
+2.8 KATEGORI BUATAN USER  (lib/kategori.js + sebagian FormTransaksi.js)
+Tujuan: tiap user membuat kategorinya sendiri (mulai dari kosong), tidak ada daftar tetap.
+- lib/kategori.js punya dua fungsi:
+    ambilKategori(): select id, nama dari tabel kategori, hanya yang dihapus_pada kosong (belum dihapus), urut dibuat_pada.
+    tambahKategori(nama): insert lalu .select().single() supaya kita menerima kembali baris yang baru dibuat (butuh id-nya).
+- Di form: dropdown kategori punya opsi terakhir "+ Kategori baru" (nilainya BARU). Kalau dipilih, muncul kolom nama + tombol Tambah.
+- simpanKategoriBaru(): validasi nama tidak kosong -> tambahKategori -> kalau error.code "23505" tampilkan "Kategori itu sudah ada" -> kalau sukses, masukkan ke daftar dengan setDaftarKategori((lama) => [...lama, data]) dan langsung pilih.
+- "(lama) => [...lama, data]" = "ambil daftar yang lama, tambahkan satu di belakangnya". Bentuk fungsi dipakai supaya selalu memakai daftar paling baru.
+- onKeyDown dengan e.key === "Enter" + e.preventDefault(): menekan Enter di kolom nama kategori hanya menambah kategori, tidak ikut menyimpan transaksi.
+- Di database: tabel kategori, aturan nama unik per user (huruf besar/kecil diabaikan), RLS, dan foreign key gabungan di transaksi yang memastikan kategori yang dipakai milik user yang sama (lihat 3E).
+
+2.9 SALDO DOMPET  (view saldo_dompet di database + lib/dompet.js)
+- Saldo TIDAK disimpan di mana pun. Dihitung otomatis dari saldo_awal + transaksi setiap kali dibaca. Alasannya: tidak mungkin saldo "melenceng" dari transaksinya.
+- Rumus: saldo_awal + pemasukan + transfer masuk - pengeluaran - (transfer keluar + biaya admin).
+- Dibuat sebagai VIEW (tabel bayangan yang dihitung saat dibaca). Dari aplikasi, view dibaca persis seperti tabel biasa: supabase.from("saldo_dompet").select(...).
+- security_invoker = true di view itu penting: view dijalankan dengan hak user yang membaca, jadi RLS tetap berlaku. Tanpa itu, user bisa melihat dompet user lain.
+- lib/dompet.js: ambilDompet() meminta kolom id, nama, saldo, kepemilikan dari view, dengan filter dompet yang belum dihapus (.is("dihapus_pada", null)) dan tidak rahasia (.eq("rahasia", false)), urut dibuat_pada.
+- Dipakai oleh halaman Dompet (kartu dan total) dan oleh dropdown di FormTransaksi.
+- Penjumlahan dikerjakan di DATABASE, bukan di JavaScript. Itu prinsip di konsep lu (lebih cepat dan lebih akurat).
+
+2.10 TAMPILAN DAN LAYOUT  (app/layout.js, app/globals.css, Tailwind)
+- layout.js membungkus SEMUA halaman. {children} = halaman yang sedang dibuka. Di dalamnya: pembungkus lebar (w-full max-w-md mx-auto min-h-dvh pb-20) dan NavBawah.
+- max-w-md + mx-auto: kolom aplikasi dibatasi lebarnya dan dipusatkan, jadi di laptop tetap seperti tampilan HP.
+- min-h-dvh: tinggi minimal selayar (dvh = tinggi layar HP yang menyesuaikan bar browser). pb-20: ruang kosong di bawah supaya konten tidak tertutup NavBawah.
+- metadata (title, description) = judul tab dan deskripsi halaman. lang="id" memberi tahu browser bahasa halaman.
+- next/font (Geist): font diunduh dari Google saat build.
+- globals.css: @import "tailwindcss" memuat Tailwind. Variabel --background dan --foreground menentukan warna dasar, dan @media (prefers-color-scheme: dark) mengganti nilainya mengikuti mode gelap HP/laptop.
+- Tailwind = kelas CSS kecil yang ditulis langsung di className. Contoh: "flex flex-col items-center gap-3 p-4 rounded-lg bg-blue-500 text-white". Awalan "dark:" (contoh dark:bg-black) aktif hanya saat mode gelap. "disabled:opacity-50" aktif saat tombol disabled.
+
+2.11 HISTORY  (app/history/page.js)
+- Masih kerangka kosong (judul saja). Rencana: daftar semua transaksi dengan pagination (muat 20-50 baris, tambah saat scroll).
+
+
+3. KAMUS KONSEP
+---------------
+
+3A. REACT
+- Komponen: fungsi JavaScript yang mengembalikan tampilan (JSX). Nama diawali huruf besar. Contoh: Home, KartuDompet, FormDompet.
+- JSX: tulisan mirip HTML di dalam JavaScript. Tanda { } di dalamnya = "sisipkan kode JavaScript di sini".
+- State (useState): catatan yang diingat komponen. const [dompet, setDompet] = useState([]) artinya: dompet = nilai sekarang, setDompet = satu-satunya cara mengubahnya, [] = nilai awal.
+- RE-RENDER (render ulang): setiap kali setDompet (atau setter state lain) dipanggil, React menjalankan LAGI seluruh fungsi komponen dari atas ke bawah dengan nilai state terbaru, lalu memperbarui layar. Karena itu:
+    * variabel biasa (const total = ...) dibuat ulang tiap render, makanya cocok untuk nilai turunan seperti total.
+    * state diingat di antara render.
+    * jangan memanggil setter langsung di badan komponen (jadi loop tak berujung).
+- Effect (useEffect): kode yang dijalankan SETELAH komponen tampil. useEffect(() => {...}, []) = sekali saat dibuka. Daftar di kurung siku [router] = "jalankan ulang kalau nilai ini berubah".
+- Di mode npm run dev, effect jalan DUA KALI. Itu disengaja (Strict Mode, untuk mendeteksi kode ceroboh) dan di versi production cuma sekali.
+- Props: data yang dikirim induk ke anak, ditulis seperti atribut HTML. <KartuDompet nama="BNI" saldo={5000} />. Anak menerimanya: function KartuDompet({ nama, saldo }). Props bisa berupa fungsi (callback) supaya anak bisa memanggil sesuatu milik induk.
+- Conditional rendering: kondisi && <Tampilan /> (tampilkan hanya kalau benar) dan kondisi ? <A /> : <B /> (ternary: pilih salah satu).
+- Daftar: array.map((item) => <Komponen key={item.id} ... />). key wajib dan harus unik.
+- Fragment <> </>: pembungkus tak terlihat saat perlu mengembalikan beberapa elemen.
+- Event handler: onClick, onChange, onSubmit, onKeyDown.
+- "use client": menandai file yang jalan di browser (wajib kalau memakai state, effect, atau klik).
+- Hydration: HTML awal dibuat di server, lalu React "menghidupkannya" di browser dan mencocokkan keduanya. Kalau hasilnya beda (contoh: tanggal beda zona waktu), muncul peringatan hydration.
+
+3B. NEXT.JS
+- App Router: folder di app/ = alamat URL; file page.js = isi halaman; layout.js = bingkai.
+- next/link (Link) = tautan pindah halaman tanpa reload. useRouter().push("/") = pindah halaman dari kode. usePathname() = alamat sekarang.
+- process.env.NEXT_PUBLIC_... : variabel dari .env.local. Awalan NEXT_PUBLIC_ artinya nilainya ikut terkirim ke browser (publik). Kunci "publishable" Supabase memang boleh publik karena data dijaga RLS. Kunci secret/service_role TIDAK BOLEH pernah ada di sini.
+- next.config.ts = setelan Next.js. Kalau diubah, server dev harus dimatikan dan dijalankan lagi.
+- npm run dev = mode pengembangan (lambat, banyak pengecekan). npm run build + npm start = versi production.
+
+3C. JAVASCRIPT YANG SERING MUNCUL
+- async/await: await menunggu hasil pekerjaan yang butuh waktu (request ke server). Fungsi yang memakai await harus ditulis async.
+- .then(...): cara lain menunggu hasil (dipakai di useEffect).
+- Destructuring: const { data, error } = await ... mengambil dua properti sekaligus dari hasil.
+- Spread: [...lama, baru] = salinan array lama ditambah satu elemen.
+- Template literal: `teks ${variabel}` untuk menyisipkan variabel ke teks.
+- Operator: && (dan), || (atau / nilai cadangan), ? : (ternary), === (sama persis).
+- Array: .map (ubah tiap elemen), .filter (saring), .reduce (jumlahkan jadi satu nilai).
+- Number("123") ubah teks ke angka; Number.isInteger(x) cek bilangan bulat; .trim() buang spasi pinggir; .toLocaleString("id-ID") format angka; .padStart(2, "0") lengkapi digit.
+- Date: getFullYear(), getMonth() (mulai dari 0, makanya +1), getDate().
+- crypto.randomUUID(): membuat id acak unik. Hanya jalan di localhost atau HTTPS.
+
+3D. SUPABASE DI KODE
+- createBrowserClient (lib/supabase.js): membuat "client" untuk bicara ke Supabase dari browser.
+- Auth: signUp (daftar), signInWithPassword (login), getUser (siapa yang login, diperiksa ke server), signOut (keluar). Sesi login disimpan di cookie.
+- Query builder, dibaca seperti kalimat: supabase.from("tabel").select("kolom").is("kolom", null).eq("kolom", nilai).order("kolom", { ascending: true }).
+    from = dari tabel mana; select = kolom apa; is = syarat "kosong (NULL)"; eq = syarat "sama dengan"; order = urutan.
+- insert({...}) menyimpan baris baru. .select().single() setelah insert = kembalikan baris yang baru dibuat sebagai satu objek.
+- Semua panggilan mengembalikan { data, error }. Selalu cek error.
+- error.code: kode standar Postgres. "23505" = melanggar aturan unik. (Ada juga "23503" = foreign key dilanggar, "23514" = CHECK dilanggar.)
+
+3E. DATABASE (POSTGRES DI SUPABASE)
+- Tabel: profil, dompet, kategori, transaksi. Uang disimpan sebagai bigint (rupiah bulat), TIDAK pernah float.
+- Semua tabel punya user_id. DEFAULT auth.uid() = database mengisi user_id otomatis dengan id user yang sedang login, jadi kode tidak perlu (dan tidak bisa memalsukan) user_id.
+- RLS (Row Level Security) + policy: aturan di database yang menyaring baris per user. Contoh: user hanya bisa membaca/menulis baris dengan user_id miliknya. Ini yang membuat akun lain tidak bisa melihat dompet kita meskipun kunci Supabase bersifat publik. Setiap tabel WAJIB RLS aktif.
+- Constraint: aturan yang ditolak oleh database kalau dilanggar.
+    CHECK  : cek_biaya (biaya hanya di transfer), cek_pemasukan, cek_pengeluaran, cek_transfer, jumlah > 0, biaya >= 0, jenis hanya 3 nilai.
+    FOREIGN KEY : dari_dompet/ke_dompet harus dompet yang ada; (kategori_id, user_id) harus pasangan yang ada di tabel kategori (kategori milik user yang sama).
+    UNIQUE (partial index): nama dompet dan nama kategori unik per user, hanya yang aktif (WHERE dihapus_pada IS NULL), huruf besar/kecil dan spasi pinggir diabaikan.
+- Soft delete: data tidak dihapus sungguhan, cuma diberi tanggal di kolom dihapus_pada. Gunanya: riwayat transaksi lama tetap utuh, dan dompet/kategori bisa dipulihkan.
+- Trigger: aksi otomatis di database. buat_profil_baru membuat baris profil saat ada akun baru.
+- View: tabel bayangan yang dihitung saat dibaca (saldo_dompet).
+- Dua lapis penjagaan data: (1) validasi di form (pesan ramah, cepat) dan (2) constraint + RLS di database (penjaga terakhir yang tidak bisa dilewati). Keduanya dipakai.
+
+3F. TAILWIND (KELAS YANG SERING MUNCUL)
+  flex, flex-col        susunan fleksibel, menurun ke bawah
+  items-center          rata tengah (sumbu silang)
+  justify-center        rata tengah (sumbu utama)
+  justify-around        sebar rata
+  gap-2 / gap-3         jarak antar elemen
+  p-4, px-3, py-2       padding (ruang dalam)
+  mb-3                  margin bawah (ruang luar)
+  w-full, w-60          lebar penuh / 15rem
+  max-w-md              lebar maksimum
+  mx-auto               margin kiri-kanan otomatis (tengah)
+  rounded-lg            sudut membulat
+  border                garis tepi
+  bg-blue-500           warna latar
+  text-white, text-sm   warna / ukuran teks
+  font-bold             tebal
+  fixed bottom-0        menempel di dasar layar
+  dark:bg-black         berlaku hanya di mode gelap
+  disabled:opacity-50   berlaku hanya saat disabled
+
+
+4. ALUR LENGKAP (APA YANG TERJADI, LANGKAH DEMI LANGKAH)
+--------------------------------------------------------
+
+4.1 Membuka halaman Dompet
+1. Browser meminta alamat "/". Next.js mengirim HTML awal + JavaScript.
+2. Komponen Home digambar pertama kali: dompet = [], memuat = true -> layar menampilkan "Memuat...".
+3. SETELAH tampil, useEffect jalan. supabase.auth.getUser() memeriksa cookie login ke Supabase.
+4. Kalau belum login -> pindah ke /login. Kalau sudah -> ambilDompet().
+5. ambilDompet() mengirim request ke Supabase: baca view saldo_dompet, hanya yang dihapus_pada kosong dan rahasia = false, urut dibuat_pada.
+6. Di database: RLS menyaring baris sesuai user dari token login, view menghitung saldo tiap dompet, hasilnya dikirim balik.
+7. setDompet(hasil) dan setMemuat(false) dipanggil -> React render ulang -> total saldo dan kartu muncul.
+
+4.2 Menyimpan satu pengeluaran
+1. User mengisi form lalu menekan Simpan -> handleSubmit jalan.
+2. Validasi di browser. Kalau ada yang salah, tampil pesan dan berhenti.
+3. Objek data disusun: id, jenis "pengeluaran", jumlah (angka), tanggal, keterangan, dari_dompet, kategori_id.
+4. insert dikirim ke tabel transaksi.
+5. Di database: user_id diisi otomatis; policy INSERT mengecek dompet milik user; CHECK memastikan pengeluaran punya dari_dompet dan kategori_id, tidak punya ke_dompet, biaya 0; foreign key memastikan dompet dan kategori itu ada dan milik user yang sama; primary key memastikan id belum pernah dipakai.
+6. Kalau lolos semua: baris tersimpan, form dikosongkan, id baru dibuat, muncul "Transaksi tersimpan".
+7. Saldo berubah saat tab Dompet dibuka lagi: halaman Home dibuat ulang, ambilDompet() jalan, dan view menghitung saldo dengan transaksi baru.
+
+4.3 Membuat kategori baru dari form transaksi
+1. Pilih "+ Kategori baru" di dropdown -> state kategori_id bernilai "__baru" -> kolom nama muncul.
+2. Ketik nama, tekan Enter atau tombol Tambah -> simpanKategoriBaru().
+3. tambahKategori(nama) mengirim insert ke tabel kategori (user_id otomatis).
+4. Kalau nama sudah ada (aturan unik), error kode 23505 -> pesan "Kategori itu sudah ada".
+5. Kalau sukses: kategori baru dimasukkan ke daftar, langsung terpilih, kolom nama dikosongkan. Transaksi BELUM tersimpan (itu baru saat menekan Simpan).
+
+
+5. YANG BELUM DIPAKAI (BIAR LU TAHU NANTI AKAN ADA)
+---------------------------------------------------
+- Debounce: untuk kolom pencarian (kalau nanti ada di History).
+- Pagination: History (muat 20-50 baris, tambah saat scroll).
+- Edit dan hapus transaksi / dompet / kategori.
+- Dashboard dan grafik (SUM dan GROUP BY di database).
+- proxy.js: satu penjaga untuk semua halaman.
+- PIN untuk dompet rahasia (diblok di level database, bukan cuma disembunyikan).
+- Checkpoint saldo bulanan (tabel saldo_bulanan) untuk performa kalau transaksi sudah banyak.
+- PWA (bisa di-install ke layar utama HP) dan mode offline.
+- Penerjemah pesan error Supabase ke bahasa Indonesia.
+- Deploy ke Vercel.
+
+
+6. LATIHAN AMAN UNTUK BELAJAR (hanya mengubah tampilan, tidak merusak data)
+---------------------------------------------------------------------------
+Lakukan satu per satu. Setelah selesai, kembalikan ke semula (Ctrl + Z).
+1. RE-RENDER: di app/page.js, tepat di bawah "const router = useRouter();" tulis console.log("Home digambar"). Buka Console (F12). Lihat berapa kali muncul saat halaman dibuka dan saat menekan "+". Setiap kemunculan = satu render ulang.
+2. STATE AWAL: ubah useState(false) di tampilForm jadi useState(true). Form tambah dompet langsung terbuka saat halaman dibuka.
+3. URUTAN: di lib/dompet.js ubah ascending: true jadi false. Urutan kartu terbalik.
+4. KEY: di app/page.js hapus atribut key={item.id} dari KartuDompet. Lihat peringatan di Console. Kembalikan.
+5. PROPS: di KartuDompet ubah "Rp. " jadi "IDR ". Semua kartu ikut berubah (satu komponen, banyak kartu).
+6. TAILWIND: ubah "text-2xl" di KartuDompet jadi "text-5xl". Lihat efeknya, lalu kembalikan.
+7. NETWORK: buka F12 > Network, refresh halaman Dompet, lalu klik request "saldo_dompet". Lihat kolom yang diminta dan isi Response.
+8. ALUR LOGIN: login, lalu buka F12 > Application > Cookies. Cari cookie yang namanya diawali "sb-". Itu sesi login lu.
+9. ERROR DATABASE: coba simpan dompet bernama sama dua kali. Lihat pesan "Nama dompet sudah dipakai", lalu buka Console untuk melihat objek error aslinya (kalau ada console.error).
+
+Yang JANGAN dicoba sekadar iseng: mematikan RLS di tabel, atau mengubah constraint di Supabase tanpa mencatat. Kalau mau eksperimen database, catat dulu apa yang diubah.
+
+
+7. KALAU ADA MASALAH, CEK DI MANA
+---------------------------------
+- Kartu kosong atau angka salah   -> lib/dompet.js (kolom yang diminta), view saldo_dompet, app/page.js (item.saldo). Cek tab Network.
+- Halaman crash "toLocaleString"   -> nama field yang dikirim ke KartuDompet tidak sama dengan kolom yang diminta lib/dompet.js.
+- Transaksi gagal disimpan         -> baca pesan error di form. Kalau menyebut "violates check constraint", ada isian yang tidak sesuai aturan database (contoh: kategori di pemasukan).
+- Dompet atau kategori kembar      -> aturan unik di database (error 23505).
+- Tidak bisa login / daftar        -> app/login/page.js dan pengaturan Authentication di Supabase (Confirm email).
+- Nav bawah tidak muncul           -> components/NavBawah.js dan app/layout.js.
+- Data akun lain muncul            -> SERIUS: cek RLS dan policy di Supabase (jangan sampai terjadi).
+- Tanggal default salah            -> fungsi tanggalHariIni() di FormTransaksi.js.
+- next build gagal                 -> next.config.ts (jangan nyalakan lagi cacheComponents), atau pemakaian new Date()/Math.random() di komponen client.
+- Error "schema cache"             -> jalankan NOTIFY pgrst, 'reload schema'; di SQL Editor Supabase.
